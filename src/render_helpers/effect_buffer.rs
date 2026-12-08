@@ -12,7 +12,16 @@ use smithay::backend::renderer::{
 use smithay::utils::{Buffer, Logical, Physical, Scale, Size, Transform};
 
 use crate::niri::OutputRenderElements;
-use crate::render_helpers::blur::{Blur, BlurOptions};
+use crate::render_helpers::blur::{Blur, BlurOptions, BlurOutput};
+
+#[derive(Debug, Clone)]
+pub struct EffectTextures {
+    pub sharp: GlesTexture,
+    pub fog: GlesTexture,
+    pub frost: GlesTexture,
+    pub env: GlesTexture,
+    pub has_blur: bool,
+}
 
 #[derive(Debug)]
 pub struct EffectBuffer {
@@ -60,10 +69,10 @@ struct Offscreen {
     damage: OutputDamageTracker,
     /// Render element states from the last render into the offscreen.
     states: RenderElementStates,
-    /// Rendered blurred version of the texture.
+    /// Rendered blurred versions of the texture (frost, fog, env).
     ///
     /// When texture needs to be reblurred, this field must be reset to `None`.
-    blurred: Option<GlesTexture>,
+    blurred: Option<BlurOutput>,
 }
 
 impl Default for Elements {
@@ -302,14 +311,29 @@ impl EffectBuffer {
     }
 
     pub fn render(&mut self, frame: &mut GlesFrame, blur: bool) -> anyhow::Result<GlesTexture> {
+        Ok(self.render_textures(frame, blur)?.frost)
+    }
+
+    pub fn render_textures(
+        &mut self,
+        frame: &mut GlesFrame,
+        blur: bool,
+    ) -> anyhow::Result<EffectTextures> {
         let offscreen = self.offscreen.as_mut().context("offscreen is missing")?;
+        let sharp = offscreen.texture.clone();
 
         if !blur {
-            return Ok(offscreen.texture.clone());
+            return Ok(EffectTextures {
+                fog: sharp.clone(),
+                frost: sharp.clone(),
+                env: sharp.clone(),
+                sharp,
+                has_blur: false,
+            });
         }
 
-        let texture = if let Some(texture) = &offscreen.blurred {
-            texture.clone()
+        let output = if let Some(output) = &offscreen.blurred {
+            output.clone()
         } else {
             let blur = self.blur.as_mut().context("blur is missing")?;
             let mut guard = frame.renderer();
@@ -320,6 +344,12 @@ impl EffectBuffer {
             offscreen.blurred.insert(blurred).clone()
         };
 
-        Ok(texture)
+        Ok(EffectTextures {
+            sharp,
+            fog: output.fog,
+            frost: output.frost,
+            env: output.env,
+            has_blur: true,
+        })
     }
 }

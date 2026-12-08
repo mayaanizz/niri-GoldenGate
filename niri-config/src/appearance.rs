@@ -1006,6 +1006,28 @@ where
     }
 }
 
+#[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressiveBlurDirection {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+    Edges,
+}
+
+impl ProgressiveBlurDirection {
+    pub fn as_shader_id(self) -> f32 {
+        match self {
+            Self::Top => 0.0,
+            Self::Bottom => 1.0,
+            Self::Left => 2.0,
+            Self::Right => 3.0,
+            Self::Edges => 4.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blur {
     pub off: bool,
@@ -1013,6 +1035,16 @@ pub struct Blur {
     pub offset: f64,
     pub noise: f64,
     pub saturation: f64,
+    pub liquid_glass: bool,
+    pub glass_tint: f64,
+    pub glass_refraction: f64,
+    pub glass_rims: bool,
+    pub glass_dark_mode: bool,
+    pub progressive_blur: bool,
+    pub progressive_blur_direction: ProgressiveBlurDirection,
+    pub progressive_blur_strength: f64,
+    pub fade_in_blur: bool,
+    pub fade_in_blur_duration: u32,
 }
 
 impl Default for Blur {
@@ -1023,6 +1055,16 @@ impl Default for Blur {
             offset: 3.,
             noise: 0.02,
             saturation: 1.5,
+            liquid_glass: true,
+            glass_tint: 0.38,
+            glass_refraction: 1.0,
+            glass_rims: true,
+            glass_dark_mode: true,
+            progressive_blur: false,
+            progressive_blur_direction: ProgressiveBlurDirection::Top,
+            progressive_blur_strength: 0.85,
+            fade_in_blur: true,
+            fade_in_blur_duration: 340,
         }
     }
 }
@@ -1041,6 +1083,26 @@ pub struct BlurPart {
     pub noise: Option<FloatOrInt<0, 1000>>,
     #[knuffel(child, unwrap(argument))]
     pub saturation: Option<FloatOrInt<0, 1000>>,
+    #[knuffel(child, unwrap(argument))]
+    pub liquid_glass: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub glass_tint: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub glass_refraction: Option<FloatOrInt<0, 5>>,
+    #[knuffel(child, unwrap(argument))]
+    pub glass_rims: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub glass_dark_mode: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub progressive_blur: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub progressive_blur_direction: Option<ProgressiveBlurDirection>,
+    #[knuffel(child, unwrap(argument))]
+    pub progressive_blur_strength: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub fade_in_blur: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub fade_in_blur_duration: Option<u32>,
 }
 
 impl MergeWith<BlurPart> for Blur {
@@ -1050,8 +1112,26 @@ impl MergeWith<BlurPart> for Blur {
             self.off = false;
         }
 
-        merge_clone!((self, part), passes);
-        merge!((self, part), offset, noise, saturation);
+        merge_clone!(
+            (self, part),
+            passes,
+            liquid_glass,
+            glass_rims,
+            glass_dark_mode,
+            progressive_blur,
+            progressive_blur_direction,
+            fade_in_blur,
+            fade_in_blur_duration
+        );
+        merge!(
+            (self, part),
+            offset,
+            noise,
+            saturation,
+            glass_tint,
+            glass_refraction,
+            progressive_blur_strength
+        );
     }
 }
 
@@ -1065,6 +1145,26 @@ pub struct BackgroundEffectRule {
     pub noise: Option<FloatOrInt<0, 1000>>,
     #[knuffel(child, unwrap(argument))]
     pub saturation: Option<FloatOrInt<0, 1000>>,
+    #[knuffel(child, unwrap(argument))]
+    pub liquid_glass: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub glass_tint: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub glass_refraction: Option<FloatOrInt<0, 5>>,
+    #[knuffel(child, unwrap(argument))]
+    pub glass_rims: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub glass_dark_mode: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub progressive_blur: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub progressive_blur_direction: Option<ProgressiveBlurDirection>,
+    #[knuffel(child, unwrap(argument))]
+    pub progressive_blur_strength: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub fade_in_blur: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub fade_in_blur_duration: Option<u32>,
 }
 
 /// Resolved background effect rule.
@@ -1087,11 +1187,32 @@ pub struct BackgroundEffect {
 
     pub noise: Option<f64>,
     pub saturation: Option<f64>,
+    pub liquid_glass: Option<bool>,
+    pub glass_tint: Option<f64>,
+    pub glass_refraction: Option<f64>,
+    pub glass_rims: Option<bool>,
+    pub glass_dark_mode: Option<bool>,
+    pub progressive_blur: Option<bool>,
+    pub progressive_blur_direction: Option<ProgressiveBlurDirection>,
+    pub progressive_blur_strength: Option<f64>,
+    pub fade_in_blur: Option<bool>,
+    pub fade_in_blur_duration: Option<u32>,
 }
 
 impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
     fn merge_with(&mut self, part: &BackgroundEffectRule) {
-        merge_clone_opt!((self, part), xray, blur);
+        merge_clone_opt!(
+            (self, part),
+            xray,
+            blur,
+            liquid_glass,
+            glass_rims,
+            glass_dark_mode,
+            progressive_blur,
+            progressive_blur_direction,
+            fade_in_blur,
+            fade_in_blur_duration
+        );
 
         if let Some(x) = part.noise {
             self.noise = Some(x.0);
@@ -1099,6 +1220,18 @@ impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
 
         if let Some(x) = part.saturation {
             self.saturation = Some(x.0);
+        }
+
+        if let Some(x) = part.glass_tint {
+            self.glass_tint = Some(x.0);
+        }
+
+        if let Some(x) = part.glass_refraction {
+            self.glass_refraction = Some(x.0);
+        }
+
+        if let Some(x) = part.progressive_blur_strength {
+            self.progressive_blur_strength = Some(x.0);
         }
     }
 }

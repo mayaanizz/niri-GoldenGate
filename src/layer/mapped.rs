@@ -128,6 +128,7 @@ impl MappedLayer {
 
     pub fn are_animations_ongoing(&self) -> bool {
         self.rules.baba_is_float
+            || background_effect::is_surface_animating(self.surface.wl_surface())
     }
 
     pub fn surface(&self) -> &LayerSurface {

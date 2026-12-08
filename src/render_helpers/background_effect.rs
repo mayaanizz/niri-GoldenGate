@@ -1,12 +1,13 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::time::Instant;
 
-use niri_config::CornerRadius;
+use niri_config::{CornerRadius, ProgressiveBlurDirection};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::utils::{Logical, Point, Rectangle, Scale};
 use smithay::wayland::compositor::{with_states, SurfaceData};
 use wayland_server::protocol::wl_surface::WlSurface;
 
-use crate::handlers::background_effect::get_cached_blur_region;
+use crate::handlers::background_effect::{get_cached_blur_region, CachedBlurRegion};
 use crate::niri_render_elements;
 use crate::render_helpers::blur::BlurOptions;
 use crate::render_helpers::damage::ExtraDamage;
@@ -28,6 +29,38 @@ pub struct BackgroundEffect {
     corner_radius: CornerRadius,
     blur_config: niri_config::Blur,
     options: Options,
+    /// Tracks fade-in blur reveal whenever a surface's blur region transitions from hidden to visible.
+    was_visible: bool,
+    fade_start: Option<Instant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiquidGlassOptions {
+    pub enabled: bool,
+    pub tint: f32,
+    pub refraction: f32,
+    pub rims: bool,
+    pub dark_mode: bool,
+    pub progressive_blur: bool,
+    pub progressive_dir: f32,
+    pub progressive_strength: f32,
+    pub blur_fade: f32,
+}
+
+impl Default for LiquidGlassOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            tint: 0.38,
+            refraction: 1.0,
+            rims: true,
+            dark_mode: true,
+            progressive_blur: false,
+            progressive_dir: 0.0,
+            progressive_strength: 0.85,
+            blur_fade: 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -36,12 +69,23 @@ pub struct Options {
     pub xray: bool,
     pub noise: Option<f64>,
     pub saturation: Option<f64>,
+    pub liquid_glass: Option<bool>,
+    pub glass_tint: Option<f64>,
+    pub glass_refraction: Option<f64>,
+    pub glass_rims: Option<bool>,
+    pub glass_dark_mode: Option<bool>,
+    pub progressive_blur: Option<bool>,
+    pub progressive_blur_direction: Option<ProgressiveBlurDirection>,
+    pub progressive_blur_strength: Option<f64>,
+    pub fade_in_blur: Option<bool>,
+    pub fade_in_blur_duration: Option<u32>,
 }
 
 impl Options {
     fn is_visible(&self) -> bool {
         self.xray
             || self.blur
+            || self.liquid_glass == Some(true)
             || self.noise.is_some_and(|x| x > 0.)
             || self.saturation.is_some_and(|x| x != 1.)
     }
@@ -89,7 +133,54 @@ impl BackgroundEffect {
             corner_radius: CornerRadius::default(),
             blur_config: niri_config::Blur::default(),
             options: Options::default(),
+            was_visible: false,
+            fade_start: None,
         }
+    }
+
+    fn effective_fade_in_enabled(&self) -> bool {
+        self.options
+            .fade_in_blur
+            .unwrap_or(self.blur_config.fade_in_blur)
+            && !self.blur_config.off
+    }
+
+    fn effective_fade_duration_ms(&self) -> u32 {
+        self.options
+            .fade_in_blur_duration
+            .unwrap_or(self.blur_config.fade_in_blur_duration)
+            .clamp(40, 2000)
+    }
+
+    pub fn is_fading(&self) -> bool {
+        if !self.effective_fade_in_enabled() {
+            return false;
+        }
+        let Some(start) = self.fade_start else {
+            return false;
+        };
+        let dur_ms = self.effective_fade_duration_ms() as f64;
+        start.elapsed().as_secs_f64() * 1000.0 < dur_ms
+    }
+
+    fn compute_fade_progress(&mut self) -> f32 {
+        if !self.effective_fade_in_enabled() {
+            self.fade_start = None;
+            return 1.0;
+        }
+        let Some(start) = self.fade_start else {
+            return 1.0;
+        };
+        let dur_ms = self.effective_fade_duration_ms() as f64;
+        let raw = (start.elapsed().as_secs_f64() * 1000.0 / dur_ms).clamp(0.0, 1.0) as f32;
+        if raw >= 1.0 {
+            self.fade_start = None;
+            return 1.0;
+        }
+        // Smooth quadratic ease-out so blur & optical lens refraction build gradually
+        // across the full fade-in instead of snapping early
+        let inv = 1.0 - raw;
+        1.0 - inv * inv
     }
 
     /// Damage the background effect, for example when a blur subregion changes.
@@ -126,6 +217,16 @@ impl BackgroundEffect {
             xray: effect.xray == Some(true),
             noise: effect.noise,
             saturation: effect.saturation,
+            liquid_glass: effect.liquid_glass,
+            glass_tint: effect.glass_tint,
+            glass_refraction: effect.glass_refraction,
+            glass_rims: effect.glass_rims,
+            glass_dark_mode: effect.glass_dark_mode,
+            progressive_blur: effect.progressive_blur,
+            progressive_blur_direction: effect.progressive_blur_direction,
+            progressive_blur_strength: effect.progressive_blur_strength,
+            fade_in_blur: effect.fade_in_blur,
+            fade_in_blur_duration: effect.fade_in_blur_duration,
         };
 
         // If we have some background effect but xray wasn't explicitly set, default it to true
@@ -149,7 +250,7 @@ impl BackgroundEffect {
     }
 
     pub fn render(
-        &self,
+        &mut self,
         ctx: RenderCtx<GlesRenderer>,
         ns: Option<usize>,
         mut params: RenderParams,
@@ -157,7 +258,22 @@ impl BackgroundEffect {
         push: &mut dyn FnMut(BackgroundEffectElement),
     ) {
         if !self.is_visible() {
+            self.was_visible = false;
+            self.fade_start = None;
             return;
+        }
+
+        if !self.was_visible {
+            self.was_visible = true;
+            if self.effective_fade_in_enabled() {
+                self.fade_start = Some(Instant::now());
+            }
+        }
+
+        let blur_fade = self.compute_fade_progress();
+        if blur_fade < 1.0 {
+            self.damage.damage_all();
+            self.nonxray.damage();
         }
 
         if let Some(clip) = &mut params.clip {
@@ -179,6 +295,50 @@ impl BackgroundEffect {
             1.
         };
         let saturation = self.options.saturation.unwrap_or(saturation) as f32;
+        let progressive_blur = self
+            .options
+            .progressive_blur
+            .unwrap_or(self.blur_config.progressive_blur);
+        let progressive_dir = self
+            .options
+            .progressive_blur_direction
+            .unwrap_or(self.blur_config.progressive_blur_direction)
+            .as_shader_id();
+        let progressive_strength = self
+            .options
+            .progressive_blur_strength
+            .unwrap_or(self.blur_config.progressive_blur_strength)
+            .clamp(0.15, 1.0) as f32;
+        let glass = LiquidGlassOptions {
+            enabled: self
+                .options
+                .liquid_glass
+                .unwrap_or(self.blur_config.liquid_glass)
+                && !self.blur_config.off
+                && (blur || self.options.liquid_glass == Some(true)),
+            tint: self
+                .options
+                .glass_tint
+                .unwrap_or(self.blur_config.glass_tint)
+                .clamp(0.0, 1.0) as f32,
+            refraction: self
+                .options
+                .glass_refraction
+                .unwrap_or(self.blur_config.glass_refraction)
+                .max(0.0) as f32,
+            rims: self
+                .options
+                .glass_rims
+                .unwrap_or(self.blur_config.glass_rims),
+            dark_mode: self
+                .options
+                .glass_dark_mode
+                .unwrap_or(self.blur_config.glass_dark_mode),
+            progressive_blur,
+            progressive_dir,
+            progressive_strength,
+            blur_fade,
+        };
 
         if self.options.xray {
             let Some(xray) = ctx.xray else {
@@ -193,13 +353,14 @@ impl BackgroundEffect {
                 blur,
                 noise,
                 saturation,
+                glass,
                 &mut |elem| push(elem.into()),
             );
         } else {
             // Render non-xray effect.
             let elem = self
                 .nonxray
-                .render(ns, params, blur_options, noise, saturation);
+                .render(ns, params, blur_options, noise, saturation, glass);
             push(elem.into());
         }
     }
@@ -210,7 +371,7 @@ fn render_params_for_tile(
     scale: f64,
     clip_to_geometry: bool,
     block_out: bool,
-    blur_region: Option<Arc<Vec<Rectangle<i32, Logical>>>>,
+    blur_region: Option<CachedBlurRegion>,
     surface_geo: Rectangle<f64, Logical>,
     surface_anim_scale: Scale<f64>,
 ) -> Option<RenderParams> {
@@ -219,8 +380,8 @@ fn render_params_for_tile(
 
     let mut effect_geometry = geometry;
     let mut subregion = None;
-    if let Some(rects) = blur_region {
-        if rects.is_empty() {
+    if let Some(region) = blur_region {
+        if region.is_empty() {
             // Surface has a set, but empty blur region.
             return None;
         } else {
@@ -237,7 +398,8 @@ fn render_params_for_tile(
                 surface_geo.loc += geometry.loc;
 
                 subregion = Some(TransformedRegion {
-                    rects,
+                    rects: region.rects,
+                    pills: region.pills,
                     scale: surface_anim_scale,
                     offset: surface_geo.loc,
                 });
@@ -278,6 +440,15 @@ pub fn damage_surface(states: &SurfaceData) {
     }
 }
 
+pub fn is_surface_animating(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .get::<SurfaceBackgroundEffect>()
+            .is_some_and(|effect| effect.0.lock().unwrap().is_fading())
+    })
+}
+
 // Silence, Clippy
 // A Smithay user is talking
 #[allow(clippy::too_many_arguments)]
@@ -308,6 +479,8 @@ pub fn render_for_tile(
         background_effect.update_render_elements(radius, effect, has_blur_region);
 
         if !background_effect.is_visible() {
+            background_effect.was_visible = false;
+            background_effect.fade_start = None;
             return;
         }
 
@@ -323,6 +496,8 @@ pub fn render_for_tile(
             surface_geo,
             surface_anim_scale,
         ) else {
+            background_effect.was_visible = false;
+            background_effect.fade_start = None;
             return;
         };
 

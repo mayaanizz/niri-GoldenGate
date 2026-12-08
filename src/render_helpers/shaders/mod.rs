@@ -15,6 +15,7 @@ pub struct Shaders {
     pub shadow: Option<ShaderProgram>,
     pub clipped_surface: Option<GlesTexProgram>,
     pub postprocess_and_clip: Option<GlesTexProgram>,
+    pub liquid_glass: Option<ShaderProgram>,
     pub resize: Option<ShaderProgram>,
     pub gradient_fade: Option<GlesTexProgram>,
     pub blur: Option<BlurProgram>,
@@ -126,6 +127,35 @@ impl Shaders {
             })
             .ok();
 
+        let liquid_glass = ShaderProgram::compile(
+            renderer,
+            include_str!("liquid_glass.frag"),
+            &[
+                UniformName::new("input_to_geo", UniformType::Matrix3x3),
+                UniformName::new("input_to_tex", UniformType::Matrix3x3),
+                UniformName::new("geo_size", UniformType::_2f),
+                UniformName::new("crop_size", UniformType::_2f),
+                UniformName::new("corner_radius", UniformType::_4f),
+                UniformName::new("bg_color", UniformType::_4f),
+                UniformName::new("has_blur", UniformType::_1f),
+                UniformName::new("glass_tint", UniformType::_1f),
+                UniformName::new("glass_refraction", UniformType::_1f),
+                UniformName::new("glass_rims", UniformType::_1f),
+                UniformName::new("glass_dark_mode", UniformType::_1f),
+                UniformName::new("progressive_blur", UniformType::_1f),
+                UniformName::new("progressive_dir", UniformType::_1f),
+                UniformName::new("progressive_strength", UniformType::_1f),
+                UniformName::new("blur_fade", UniformType::_1f),
+                UniformName::new("noise", UniformType::_1f),
+                UniformName::new("saturation", UniformType::_1f),
+            ],
+            &["tex_sharp", "tex_fog", "tex_frost", "tex_env"],
+        )
+        .map_err(|err| {
+            warn!("error compiling liquid_glass shader: {err:?}");
+        })
+        .ok();
+
         let resize = compile_resize_program(renderer, include_str!("resize.frag"))
             .map_err(|err| {
                 warn!("error compiling resize shader: {err:?}");
@@ -153,6 +183,7 @@ impl Shaders {
             shadow,
             clipped_surface,
             postprocess_and_clip,
+            liquid_glass,
             resize,
             gradient_fade,
             blur,

@@ -1642,6 +1642,16 @@ mod tests {
                 offset: 3.0,
                 noise: 0.02,
                 saturation: 1.5,
+                liquid_glass: true,
+                glass_tint: 0.38,
+                glass_refraction: 1.0,
+                glass_rims: true,
+                glass_dark_mode: true,
+                progressive_blur: false,
+                progressive_blur_direction: Top,
+                progressive_blur_strength: 0.85,
+                fade_in_blur: true,
+                fade_in_blur_duration: 340,
             },
             gestures: Gestures {
                 dnd_edge_view_scroll: DndEdgeViewScroll {
@@ -1877,6 +1887,16 @@ mod tests {
                         blur: None,
                         noise: None,
                         saturation: None,
+                        liquid_glass: None,
+                        glass_tint: None,
+                        glass_refraction: None,
+                        glass_rims: None,
+                        glass_dark_mode: None,
+                        progressive_blur: None,
+                        progressive_blur_direction: None,
+                        progressive_blur_strength: None,
+                        fade_in_blur: None,
+                        fade_in_blur_duration: None,
                     },
                     popups: PopupsRule {
                         opacity: None,
@@ -1886,6 +1906,16 @@ mod tests {
                             blur: None,
                             noise: None,
                             saturation: None,
+                            liquid_glass: None,
+                            glass_tint: None,
+                            glass_refraction: None,
+                            glass_rims: None,
+                            glass_dark_mode: None,
+                            progressive_blur: None,
+                            progressive_blur_direction: None,
+                            progressive_blur_strength: None,
+                            fade_in_blur: None,
+                            fade_in_blur_duration: None,
                         },
                     },
                 },
@@ -1928,6 +1958,16 @@ mod tests {
                         blur: None,
                         noise: None,
                         saturation: None,
+                        liquid_glass: None,
+                        glass_tint: None,
+                        glass_refraction: None,
+                        glass_rims: None,
+                        glass_dark_mode: None,
+                        progressive_blur: None,
+                        progressive_blur_direction: None,
+                        progressive_blur_strength: None,
+                        fade_in_blur: None,
+                        fade_in_blur_duration: None,
                     },
                     popups: PopupsRule {
                         opacity: None,
@@ -1937,6 +1977,16 @@ mod tests {
                             blur: None,
                             noise: None,
                             saturation: None,
+                            liquid_glass: None,
+                            glass_tint: None,
+                            glass_refraction: None,
+                            glass_rims: None,
+                            glass_dark_mode: None,
+                            progressive_blur: None,
+                            progressive_blur_direction: None,
+                            progressive_blur_strength: None,
+                            fade_in_blur: None,
+                            fade_in_blur_duration: None,
                         },
                     },
                 },
@@ -2464,5 +2514,75 @@ mod tests {
         +                0.66667,
         "#,
         );
+    }
+
+    #[test]
+    fn parse_liquid_glass_config() {
+        let config = Config::parse_mem(
+            r#"
+            blur {
+                passes 4
+                offset 2.5
+                liquid-glass true
+                glass-tint 0.5
+                glass-refraction 1.2
+                glass-rims false
+                glass-dark-mode false
+                progressive-blur true
+                progressive-blur-direction "bottom"
+                progressive-blur-strength 0.75
+                fade-in-blur false
+                fade-in-blur-duration 250
+            }
+
+            layer-rule {
+                match namespace="^waybar$"
+                background-effect {
+                    blur true
+                    xray false
+                    liquid-glass true
+                    glass-tint 0.42
+                    glass-rims true
+                    glass-dark-mode true
+                    fade-in-blur true
+                    fade-in-blur-duration 300
+                }
+            }
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(config.blur.passes, 4);
+        assert_eq!(config.blur.offset, 2.5);
+        assert!(config.blur.liquid_glass);
+        assert_eq!(config.blur.glass_tint, 0.5);
+        assert_eq!(config.blur.glass_refraction, 1.2);
+        assert!(!config.blur.glass_rims);
+        assert!(!config.blur.glass_dark_mode);
+        assert!(config.blur.progressive_blur);
+        assert_eq!(
+            config.blur.progressive_blur_direction,
+            ProgressiveBlurDirection::Bottom
+        );
+        assert_eq!(config.blur.progressive_blur_strength, 0.75);
+        assert!(!config.blur.fade_in_blur);
+        assert_eq!(config.blur.fade_in_blur_duration, 250);
+
+        assert_eq!(config.layer_rules.len(), 1);
+        let rule_be = config.layer_rules[0].background_effect;
+        assert_eq!(rule_be.blur, Some(true));
+        assert_eq!(rule_be.xray, Some(false));
+        assert_eq!(rule_be.liquid_glass, Some(true));
+        assert_eq!(rule_be.glass_tint.map(|v| v.0), Some(0.42));
+        assert_eq!(rule_be.glass_rims, Some(true));
+        assert_eq!(rule_be.glass_dark_mode, Some(true));
+        assert_eq!(rule_be.fade_in_blur, Some(true));
+        assert_eq!(rule_be.fade_in_blur_duration, Some(300));
+
+        let mut resolved = BackgroundEffect::default();
+        resolved.merge_with(&rule_be);
+        assert_eq!(resolved.glass_tint, Some(0.42));
+        assert_eq!(resolved.liquid_glass, Some(true));
+        assert_eq!(resolved.fade_in_blur_duration, Some(300));
     }
 }

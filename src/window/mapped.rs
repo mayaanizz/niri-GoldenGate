@@ -767,6 +767,10 @@ impl LayoutElement for Mapped {
         );
     }
 
+    fn is_background_effect_animating(&self) -> bool {
+        background_effect::is_surface_animating(self.toplevel().wl_surface())
+    }
+
     fn request_size(
         &mut self,
         size: Size<i32, Logical>,

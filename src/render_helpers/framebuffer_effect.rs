@@ -14,8 +14,9 @@ use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Transform};
 
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
-use crate::render_helpers::background_effect::RenderParams;
+use crate::render_helpers::background_effect::{LiquidGlassOptions, RenderParams};
 use crate::render_helpers::blur::{Blur, BlurOptions};
+use crate::render_helpers::effect_buffer::EffectTextures;
 use crate::render_helpers::renderer::AsGlesFrame as _;
 use crate::render_helpers::shaders::{mat3_uniform, Shaders};
 use crate::utils::region::TransformedRegion;
@@ -38,13 +39,14 @@ pub struct FramebufferEffectElement {
     blur_options: Option<BlurOptions>,
     noise: f32,
     saturation: f32,
+    glass: LiquidGlassOptions,
 }
 
 #[derive(Debug)]
 struct Inner {
     framebuffer: Option<GlesTexture>,
     blur: Option<Blur>,
-    intermediate: Option<GlesTexture>,
+    intermediate: Option<EffectTextures>,
     /// Reusable storage for subregion-filtered damage rects.
     subregion_damage: Vec<Rectangle<i32, Physical>>,
 }
@@ -68,6 +70,7 @@ impl FramebufferEffect {
         blur_options: Option<BlurOptions>,
         noise: f32,
         saturation: f32,
+        glass: LiquidGlassOptions,
     ) -> FramebufferEffectElement {
         let (clip_geo, corner_radius) = params
             .clip
@@ -89,6 +92,7 @@ impl FramebufferEffect {
             blur_options,
             noise,
             saturation,
+            glass,
         }
     }
 }
@@ -299,7 +303,13 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
 
             // If blur is off, use the unblurred texture.
             if self.blur_options.is_none() {
-                inner.intermediate = Some(framebuffer.clone());
+                inner.intermediate = Some(EffectTextures {
+                    sharp: framebuffer.clone(),
+                    fog: framebuffer.clone(),
+                    frost: framebuffer.clone(),
+                    env: framebuffer.clone(),
+                    has_blur: false,
+                });
                 return Ok(());
             }
 
@@ -307,7 +317,15 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
                 let mut guard = frame.renderer();
                 let renderer = guard.as_mut();
                 match blur.render(renderer, framebuffer, options) {
-                    Ok(blurred) => inner.intermediate = Some(blurred),
+                    Ok(blurred) => {
+                        inner.intermediate = Some(EffectTextures {
+                            sharp: framebuffer.clone(),
+                            fog: blurred.fog,
+                            frost: blurred.frost,
+                            env: blurred.env,
+                            has_blur: true,
+                        });
+                    }
                     Err(err) => {
                         warn!("error rendering blur: {err:?}");
                     }
@@ -336,7 +354,7 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
         let mut inner = inner.borrow_mut();
         let inner = &mut *inner;
 
-        let Some(texture) = &inner.intermediate else {
+        let Some(textures) = &inner.intermediate else {
             return Ok(());
         };
 
@@ -348,15 +366,172 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
         };
         let clamp_offset = clamped_dst.loc - dst.loc;
 
+        // Adjust src proportionally to the dst clamping.
+        let src_loc = src.loc.to_logical(1., Transform::Normal, &src.size);
+        let dst_to_src = src.size / dst.size.to_f64();
+        let crop = Rectangle::new(
+            src_loc + clamp_offset.to_f64().upscale(dst_to_src).to_logical(1.),
+            clamped_dst.size.to_f64().upscale(dst_to_src).to_logical(1.),
+        );
+
+        let liquid_glass_program = if self.glass.enabled {
+            Shaders::get_from_frame(frame).liquid_glass.clone()
+        } else {
+            None
+        };
+
+        if let Some(program) = liquid_glass_program {
+            let transform_inv = frame.transformation().invert();
+            let input_to_tex = Mat3::from_translation(Vec2::new(0.5, 0.5))
+                * Mat3::from_cols_array(transform_inv.matrix().as_ref())
+                * Mat3::from_translation(Vec2::new(-0.5, -0.5));
+
+            let crop_size = Vec2::new(crop.size.w as f32, crop.size.h as f32);
+            let tex_bindings = [
+                ("tex_sharp", &textures.sharp),
+                ("tex_fog", &textures.fog),
+                ("tex_frost", &textures.frost),
+                ("tex_env", &textures.env),
+            ];
+            let has_blur = if textures.has_blur { 1.0f32 } else { 0.0 };
+            let glass_rims = if self.glass.rims { 1.0f32 } else { 0.0 };
+            let glass_dark = if self.glass.dark_mode { 1.0f32 } else { 0.0 };
+            let progressive_blur = if self.glass.progressive_blur {
+                1.0f32
+            } else {
+                0.0
+            };
+
+            let filtered = &mut inner.subregion_damage;
+            let adjust_clamped = |rects: &mut Vec<Rectangle<i32, Physical>>| {
+                if clamped_dst != dst {
+                    let r = Rectangle::new(clamp_offset, clamped_dst.size);
+                    rects.retain_mut(|d| {
+                        if let Some(mut c) = d.intersection(r) {
+                            c.loc -= clamp_offset;
+                            *d = c;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
+            };
+
+            if let Some(subregion) = &self.subregion {
+                let mut full_crop = src.to_logical(1., Transform::Normal, &src.size);
+                full_crop.loc += self.geometry.loc;
+                let crop_world_loc = crop.loc + self.geometry.loc;
+
+                for pill in subregion.iter_pills() {
+                    filtered.clear();
+                    subregion.filter_damage_for_pill(&pill, full_crop, dst, damage, filtered);
+                    adjust_clamped(filtered);
+                    if filtered.is_empty() {
+                        continue;
+                    }
+
+                    let pill_size = Vec2::new(
+                        pill.rect.size.w.max(1.0) as f32,
+                        pill.rect.size.h.max(1.0) as f32,
+                    );
+                    let offset = crop_world_loc - pill.rect.loc;
+                    let offset_v = Vec2::new(offset.x as f32, offset.y as f32);
+                    let input_to_geo = Mat3::from_scale(crop_size / pill_size)
+                        * Mat3::from_translation(offset_v / crop_size.max(Vec2::ONE));
+
+                    let uniforms = [
+                        mat3_uniform("input_to_geo", input_to_geo),
+                        mat3_uniform("input_to_tex", input_to_tex),
+                        Uniform::new("geo_size", (pill_size.x, pill_size.y)),
+                        Uniform::new("crop_size", (crop_size.x, crop_size.y)),
+                        Uniform::new("corner_radius", <[f32; 4]>::from(pill.corner_radius)),
+                        Uniform::new("bg_color", [0f32, 0., 0., 0.]),
+                        Uniform::new("has_blur", has_blur),
+                        Uniform::new("glass_tint", self.glass.tint),
+                        Uniform::new("glass_refraction", self.glass.refraction),
+                        Uniform::new("glass_rims", glass_rims),
+                        Uniform::new("glass_dark_mode", glass_dark),
+                        Uniform::new("progressive_blur", progressive_blur),
+                        Uniform::new("progressive_dir", self.glass.progressive_dir),
+                        Uniform::new("progressive_strength", self.glass.progressive_strength),
+                        Uniform::new("blur_fade", self.glass.blur_fade),
+                        Uniform::new("noise", self.noise),
+                        Uniform::new("saturation", self.saturation),
+                    ];
+
+                    program.render_clamped(
+                        frame,
+                        clamped_dst,
+                        &filtered[..],
+                        self.scale,
+                        1.0,
+                        &uniforms,
+                        &tex_bindings,
+                    )?;
+                }
+                return Ok(());
+            }
+
+            filtered.clear();
+            filtered.extend(damage.iter());
+            adjust_clamped(filtered);
+            if filtered.is_empty() {
+                return Ok(());
+            }
+
+            let offset = crop.loc - (self.clip_geo.loc - self.geometry.loc);
+            let offset_v = Vec2::new(offset.x as f32, offset.y as f32);
+            let clip_size = Vec2::new(
+                self.clip_geo.size.w.max(1.0) as f32,
+                self.clip_geo.size.h.max(1.0) as f32,
+            );
+            let input_to_geo = Mat3::from_scale(crop_size / clip_size)
+                * Mat3::from_translation(offset_v / crop_size.max(Vec2::ONE));
+
+            let uniforms = [
+                mat3_uniform("input_to_geo", input_to_geo),
+                mat3_uniform("input_to_tex", input_to_tex),
+                Uniform::new("geo_size", (clip_size.x, clip_size.y)),
+                Uniform::new("crop_size", (crop_size.x, crop_size.y)),
+                Uniform::new("corner_radius", <[f32; 4]>::from(self.corner_radius)),
+                Uniform::new("bg_color", [0f32, 0., 0., 0.]),
+                Uniform::new("has_blur", has_blur),
+                Uniform::new("glass_tint", self.glass.tint),
+                Uniform::new("glass_refraction", self.glass.refraction),
+                Uniform::new("glass_rims", glass_rims),
+                Uniform::new("glass_dark_mode", glass_dark),
+                Uniform::new("progressive_blur", progressive_blur),
+                Uniform::new("progressive_dir", self.glass.progressive_dir),
+                Uniform::new("progressive_strength", self.glass.progressive_strength),
+                Uniform::new("blur_fade", self.glass.blur_fade),
+                Uniform::new("noise", self.noise),
+                Uniform::new("saturation", self.saturation),
+            ];
+
+            return program.render_clamped(
+                frame,
+                clamped_dst,
+                &filtered[..],
+                self.scale,
+                1.0,
+                &uniforms,
+                &tex_bindings,
+            );
+        }
+
+        // Fallback: stock Niri blur shader when liquid_glass is disabled.
+        let texture = &textures.frost;
+
         // Filter damage by subregion, reusing the stored Vec to avoid allocation.
         let filtered = &mut inner.subregion_damage;
         filtered.clear();
 
         if let Some(subregion) = &self.subregion {
             // Convert to subregion coordinates.
-            let mut crop = src.to_logical(1., Transform::Normal, &src.size);
-            crop.loc += self.geometry.loc;
-            subregion.filter_damage(crop, dst, damage, filtered);
+            let mut full_crop = src.to_logical(1., Transform::Normal, &src.size);
+            full_crop.loc += self.geometry.loc;
+            subregion.filter_damage(full_crop, dst, damage, filtered);
         } else {
             filtered.extend(damage.iter());
         };
@@ -379,14 +554,6 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             return Ok(());
         }
         let damage = &filtered[..];
-
-        // Adjust src proportionally to the dst clamping.
-        let src_loc = src.loc.to_logical(1., Transform::Normal, &src.size);
-        let dst_to_src = src.size / dst.size.to_f64();
-        let crop = Rectangle::new(
-            src_loc + clamp_offset.to_f64().upscale(dst_to_src).to_logical(1.),
-            clamped_dst.size.to_f64().upscale(dst_to_src).to_logical(1.),
-        );
 
         let program = Shaders::get_from_frame(frame).postprocess_and_clip.clone();
         let uniforms = program

@@ -175,6 +175,212 @@ impl ShaderProgram {
             gl.DeleteProgram(self.0.debug.program);
         })
     }
+
+    /// Renders this shader directly into `frame` with `GL_CLAMP_TO_EDGE` on all bound textures
+    /// and normalized `niri_v_coords` in `[0, 1] x [0, 1]` across `dest`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_clamped(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        dest: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        scale: f32,
+        alpha: f32,
+        uniforms: &[Uniform<'_>],
+        textures: &[(&str, &GlesTexture)],
+    ) -> Result<(), GlesError> {
+        if dest.size.w <= 0 || dest.size.h <= 0 || damage.is_empty() {
+            return Ok(());
+        }
+
+        let Some(resources) = Resources::get(frame) else {
+            return Ok(());
+        };
+        let mut resources = resources.borrow_mut();
+
+        let supports_instancing = frame.capabilities().contains(&Capability::Instancing);
+
+        resources.vertices.clear();
+        let mut rect_count: i32 = 0;
+        for rect in damage {
+            let dest_size = dest.size;
+            let rect_constrained_loc = rect
+                .loc
+                .constrain(Rectangle::from_extremities((0, 0), dest_size.to_point()));
+            let rect_clamped_size = rect.size.clamp(
+                (0, 0),
+                (dest_size.to_point() - rect_constrained_loc).to_size(),
+            );
+            if rect_clamped_size.w <= 0 || rect_clamped_size.h <= 0 {
+                continue;
+            }
+            rect_count += 1;
+            let r = Rectangle::new(rect_constrained_loc, rect_clamped_size);
+            if supports_instancing {
+                resources.vertices.extend_from_slice(&[
+                    r.loc.x as f32,
+                    r.loc.y as f32,
+                    r.size.w as f32,
+                    r.size.h as f32,
+                ]);
+            } else {
+                for _ in 0..6 {
+                    resources.vertices.extend_from_slice(&[
+                        r.loc.x as f32,
+                        r.loc.y as f32,
+                        r.size.w as f32,
+                        r.size.h as f32,
+                    ]);
+                }
+            }
+        }
+
+        if rect_count == 0 {
+            return Ok(());
+        }
+
+        let matrix = Mat3::from_cols_array(frame.projection())
+            * Mat3::from_translation(Vec2::new(dest.loc.x as f32, dest.loc.y as f32));
+        let tex_matrix = Mat3::from_scale(Vec2::new(
+            1.0 / dest.size.w as f32,
+            1.0 / dest.size.h as f32,
+        ));
+
+        let has_debug = !frame.debug_flags().is_empty();
+        let has_tint = frame.debug_flags().contains(DebugFlags::TINT);
+        let shader = self.clone();
+
+        let span_loc = smithay::gpu_span_location!("draw liquid glass shader");
+        frame.with_profiled_context(span_loc, move |gl| -> Result<(), GlesError> {
+            let program = if has_debug {
+                &shader.0.debug
+            } else {
+                &shader.0.normal
+            };
+
+            unsafe {
+                for (i, (_, texture)) in textures.iter().enumerate() {
+                    gl.ActiveTexture(ffi::TEXTURE0 + i as u32);
+                    gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
+                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+                    gl.TexParameteri(
+                        ffi::TEXTURE_2D,
+                        ffi::TEXTURE_WRAP_S,
+                        ffi::CLAMP_TO_EDGE as i32,
+                    );
+                    gl.TexParameteri(
+                        ffi::TEXTURE_2D,
+                        ffi::TEXTURE_WRAP_T,
+                        ffi::CLAMP_TO_EDGE as i32,
+                    );
+                }
+
+                gl.UseProgram(program.program);
+
+                for (i, (name, _)) in textures.iter().enumerate() {
+                    if let Some(&loc) = program.texture_uniforms.get(*name) {
+                        gl.Uniform1i(loc, i as i32);
+                    }
+                }
+
+                gl.UniformMatrix3fv(
+                    program.uniform_matrix,
+                    1,
+                    ffi::FALSE,
+                    matrix.as_ref().as_ptr(),
+                );
+                gl.UniformMatrix3fv(
+                    program.uniform_tex_matrix,
+                    1,
+                    ffi::FALSE,
+                    tex_matrix.as_ref().as_ptr(),
+                );
+                gl.Uniform2f(program.uniform_size, dest.size.w as f32, dest.size.h as f32);
+                gl.Uniform1f(program.uniform_scale, scale);
+                gl.Uniform1f(program.uniform_alpha, alpha);
+
+                if has_debug {
+                    let tint = if has_tint { 1.0f32 } else { 0.0f32 };
+                    gl.Uniform1f(shader.0.uniform_tint, tint);
+                }
+
+                for uniform in uniforms {
+                    let desc =
+                        program
+                            .additional_uniforms
+                            .get(&*uniform.name)
+                            .ok_or_else(|| {
+                                GlesError::UnknownUniform(uniform.name.clone().into_owned())
+                            })?;
+                    uniform.value.set(gl, desc)?;
+                }
+
+                gl.EnableVertexAttribArray(program.attrib_vert as u32);
+                gl.BindBuffer(ffi::ARRAY_BUFFER, resources.vbos[0]);
+                gl.VertexAttribPointer(
+                    program.attrib_vert as u32,
+                    2,
+                    ffi::FLOAT,
+                    ffi::FALSE,
+                    0,
+                    std::ptr::null(),
+                );
+
+                gl.EnableVertexAttribArray(program.attrib_vert_position as u32);
+                gl.BindBuffer(ffi::ARRAY_BUFFER, resources.vbos[1]);
+                gl.BufferData(
+                    ffi::ARRAY_BUFFER,
+                    (std::mem::size_of::<ffi::types::GLfloat>() * resources.vertices.len())
+                        as isize,
+                    resources.vertices.as_ptr() as *const _,
+                    ffi::STREAM_DRAW,
+                );
+                gl.VertexAttribPointer(
+                    program.attrib_vert_position as u32,
+                    4,
+                    ffi::FLOAT,
+                    ffi::FALSE,
+                    0,
+                    std::ptr::null(),
+                );
+
+                if supports_instancing {
+                    gl.VertexAttribDivisor(program.attrib_vert as u32, 0);
+                    gl.VertexAttribDivisor(program.attrib_vert_position as u32, 1);
+                    gl.DrawArraysInstanced(ffi::TRIANGLE_STRIP, 0, 4, rect_count);
+                } else {
+                    for i in 0..(rect_count - 1) / 10 {
+                        gl.DrawArrays(ffi::TRIANGLES, 0, 60);
+                        let offset =
+                            (i + 1) as usize * 60 * 4 * std::mem::size_of::<ffi::types::GLfloat>();
+                        gl.VertexAttribPointer(
+                            program.attrib_vert_position as u32,
+                            4,
+                            ffi::FLOAT,
+                            ffi::FALSE,
+                            0,
+                            offset as *const _,
+                        );
+                    }
+                    let count = ((rect_count - 1) % 10 + 1) * 6;
+                    gl.DrawArrays(ffi::TRIANGLES, 0, count);
+                }
+
+                gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
+                for i in (0..textures.len()).rev() {
+                    gl.ActiveTexture(ffi::TEXTURE0 + i as u32);
+                    gl.BindTexture(ffi::TEXTURE_2D, 0);
+                }
+                gl.DisableVertexAttribArray(program.attrib_vert as u32);
+                gl.DisableVertexAttribArray(program.attrib_vert_position as u32);
+            }
+
+            Ok(())
+        })??;
+
+        Ok(())
+    }
 }
 
 impl ShaderRenderElement {

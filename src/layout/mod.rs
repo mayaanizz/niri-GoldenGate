@@ -213,6 +213,10 @@ pub trait LayoutElement {
     ) {
     }
 
+    fn is_background_effect_animating(&self) -> bool {
+        false
+    }
+
     /// Requests the element to change its size.
     ///
     /// The size request is stored and will be continuously sent to the element on any further

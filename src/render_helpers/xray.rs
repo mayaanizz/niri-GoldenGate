@@ -9,14 +9,15 @@ use smithay::backend::renderer::gles::{
     GlesError, GlesFrame, GlesRenderer, GlesTexProgram, Uniform,
 };
 use smithay::backend::renderer::utils::{CommitCounter, OpaqueRegions};
-use smithay::backend::renderer::Color32F;
+use smithay::backend::renderer::{Color32F, Texture as _};
 use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
-use crate::render_helpers::background_effect::RenderParams;
+use crate::render_helpers::background_effect::{LiquidGlassOptions, RenderParams};
 use crate::render_helpers::effect_buffer::EffectBuffer;
 use crate::render_helpers::renderer::AsGlesFrame as _;
+use crate::render_helpers::shader_element::ShaderProgram;
 use crate::render_helpers::shaders::{mat3_uniform, Shaders};
 use crate::render_helpers::{RenderCtx, RenderTarget};
 use crate::utils::region::TransformedRegion;
@@ -79,8 +80,10 @@ pub struct XrayElement {
     blur: bool,
     noise: f32,
     saturation: f32,
+    glass: LiquidGlassOptions,
     bg_color: Color32F,
     program: Option<GlesTexProgram>,
+    liquid_glass_program: Option<ShaderProgram>,
 }
 
 impl Xray {
@@ -102,9 +105,15 @@ impl Xray {
         blur: bool,
         noise: f32,
         saturation: f32,
+        glass: LiquidGlassOptions,
         push: &mut dyn FnMut(XrayElement),
     ) {
-        let program = Shaders::get(ctx.renderer).postprocess_and_clip.clone();
+        let shaders = Shaders::get(ctx.renderer);
+        let program = shaders.postprocess_and_clip.clone();
+        let liquid_glass_program = glass
+            .enabled
+            .then(|| shaders.liquid_glass.clone())
+            .flatten();
 
         let zoom = xray_pos.zoom;
         let pos_in_backdrop = xray_pos.pos_in_backdrop.upscale(zoom);
@@ -200,8 +209,10 @@ impl Xray {
                     blur,
                     noise,
                     saturation,
+                    glass,
                     bg_color: *bg_color,
                     program: program.clone(),
+                    liquid_glass_program: liquid_glass_program.clone(),
                 };
                 push(elem);
             }
@@ -250,8 +261,10 @@ impl Xray {
                 blur,
                 noise,
                 saturation,
+                glass,
                 bg_color: self.backdrop_color,
                 program: program.clone(),
+                liquid_glass_program: liquid_glass_program.clone(),
             };
             push(elem);
         }
@@ -307,13 +320,139 @@ impl RenderElement<GlesRenderer> for XrayElement {
         _cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
         let mut buffer = self.buffer.borrow_mut();
-        let texture = match buffer.render(frame, self.blur) {
+        let textures = match buffer.render_textures(frame, self.blur) {
             Ok(x) => x,
             Err(err) => {
                 warn!("error rendering effect buffer: {err:?}");
                 return Ok(());
             }
         };
+
+        if let Some(program) = &self.liquid_glass_program {
+            let tex_size = textures.sharp.size().to_f64();
+            let input_to_tex = Mat3::from_translation(Vec2::new(
+                (src.loc.x / tex_size.w.max(1.0)) as f32,
+                (src.loc.y / tex_size.h.max(1.0)) as f32,
+            )) * Mat3::from_scale(Vec2::new(
+                (src.size.w / tex_size.w.max(1.0)) as f32,
+                (src.size.h / tex_size.h.max(1.0)) as f32,
+            ));
+
+            let src_to_geo = self.geometry.size / self.src.size;
+            let mut crop = src;
+            crop.loc -= self.src.loc;
+            crop = crop.upscale(src_to_geo);
+            let mut crop = crop.to_logical(1., Transform::Normal, &Size::default());
+            crop.loc += self.geometry.loc;
+
+            let crop_size = Vec2::new(crop.size.w.max(1.0) as f32, crop.size.h.max(1.0) as f32);
+            let tex_bindings = [
+                ("tex_sharp", &textures.sharp),
+                ("tex_fog", &textures.fog),
+                ("tex_frost", &textures.frost),
+                ("tex_env", &textures.env),
+            ];
+            let has_blur = if textures.has_blur { 1.0f32 } else { 0.0 };
+            let glass_rims = if self.glass.rims { 1.0f32 } else { 0.0 };
+            let glass_dark = if self.glass.dark_mode { 1.0f32 } else { 0.0 };
+            let progressive_blur = if self.glass.progressive_blur {
+                1.0f32
+            } else {
+                0.0
+            };
+
+            if let Some(subregion) = &self.subregion {
+                let mut filtered = Vec::new();
+                for pill in subregion.iter_pills() {
+                    filtered.clear();
+                    subregion.filter_damage_for_pill(&pill, crop, dst, damage, &mut filtered);
+                    if filtered.is_empty() {
+                        continue;
+                    }
+
+                    let pill_size = Vec2::new(
+                        pill.rect.size.w.max(1.0) as f32,
+                        pill.rect.size.h.max(1.0) as f32,
+                    );
+                    let offset = crop.loc - pill.rect.loc;
+                    let offset_v = Vec2::new(offset.x as f32, offset.y as f32);
+                    let input_to_geo = Mat3::from_scale(crop_size / pill_size)
+                        * Mat3::from_translation(offset_v / crop_size);
+
+                    let uniforms = [
+                        mat3_uniform("input_to_geo", input_to_geo),
+                        mat3_uniform("input_to_tex", input_to_tex),
+                        Uniform::new("geo_size", (pill_size.x, pill_size.y)),
+                        Uniform::new("crop_size", (crop_size.x, crop_size.y)),
+                        Uniform::new("corner_radius", <[f32; 4]>::from(pill.corner_radius)),
+                        Uniform::new("bg_color", self.bg_color.components()),
+                        Uniform::new("has_blur", has_blur),
+                        Uniform::new("glass_tint", self.glass.tint),
+                        Uniform::new("glass_refraction", self.glass.refraction),
+                        Uniform::new("glass_rims", glass_rims),
+                        Uniform::new("glass_dark_mode", glass_dark),
+                        Uniform::new("progressive_blur", progressive_blur),
+                        Uniform::new("progressive_dir", self.glass.progressive_dir),
+                        Uniform::new("progressive_strength", self.glass.progressive_strength),
+                        Uniform::new("blur_fade", self.glass.blur_fade),
+                        Uniform::new("noise", self.noise),
+                        Uniform::new("saturation", self.saturation),
+                    ];
+
+                    program.render_clamped(
+                        frame,
+                        dst,
+                        &filtered[..],
+                        self.scale,
+                        1.0,
+                        &uniforms,
+                        &tex_bindings,
+                    )?;
+                }
+                return Ok(());
+            }
+
+            let input_to_geo = self.input_to_clip_geo * input_to_tex;
+            let uniforms = [
+                mat3_uniform("input_to_geo", input_to_geo),
+                mat3_uniform("input_to_tex", input_to_tex),
+                Uniform::new("geo_size", <[f32; 2]>::from(self.clip_geo_size)),
+                Uniform::new("crop_size", (crop_size.x, crop_size.y)),
+                Uniform::new("corner_radius", <[f32; 4]>::from(self.corner_radius)),
+                Uniform::new("bg_color", self.bg_color.components()),
+                Uniform::new("has_blur", has_blur),
+                Uniform::new("glass_tint", self.glass.tint),
+                Uniform::new("glass_refraction", self.glass.refraction),
+                Uniform::new("glass_rims", glass_rims),
+                Uniform::new("glass_dark_mode", glass_dark),
+                Uniform::new("progressive_blur", progressive_blur),
+                Uniform::new("progressive_dir", self.glass.progressive_dir),
+                Uniform::new("progressive_strength", self.glass.progressive_strength),
+                Uniform::new("blur_fade", self.glass.blur_fade),
+                Uniform::new("noise", self.noise),
+                Uniform::new("saturation", self.saturation),
+            ];
+
+            return program.render_clamped(
+                frame,
+                dst,
+                damage,
+                self.scale,
+                1.0,
+                &uniforms,
+                &tex_bindings,
+            );
+        }
+
+        let sharp_size = textures.sharp.size().to_f64();
+        let texture = textures.frost;
+        let tex_size = texture.size().to_f64();
+        let scale_x = tex_size.w / sharp_size.w.max(1.0);
+        let scale_y = tex_size.h / sharp_size.h.max(1.0);
+        let tex_src = Rectangle::new(
+            Point::from((src.loc.x * scale_x, src.loc.y * scale_y)),
+            Size::from((src.size.w * scale_x, src.size.h * scale_y)),
+        );
 
         // FIXME: avoid reallocating a fresh Vec here somehow.
         let mut filtered_damage = Vec::new();
@@ -344,7 +483,7 @@ impl RenderElement<GlesRenderer> for XrayElement {
 
         frame.render_texture_from_to(
             &texture,
-            src,
+            tex_src,
             dst,
             damage,
             // FIXME: opaque regions need to be filtered like damage.
