@@ -48,6 +48,12 @@ See those wiki pages for examples and limitations.
 
 Global blur settings are configured in the [`blur {}` config section](./Configuration:-Miscellaneous.md#blur) and apply to all background blur.
 
+### Liquid Glass (`niri-GoldenGate`)
+
+`niri-GoldenGate` replaces stock background blur with a built-in 1:1 attempt at iOS 27 Liquid Glass whenever `liquid-glass true` is active (the default). It works automatically for any window or layer surface that enables blur via `ext-background-effect-v1` or a `window-rule` / `layer-rule` `background-effect {}` block.
+
+You can tune it globally in [`blur {}`](./Configuration:-Miscellaneous.md#blur) or override individual options (such as `liquid-glass false`, `glass-tint`, `glass-dark-mode`, `glass-rims`, or `fade-in-blur`) inside any `window-rule` or `layer-rule` `background-effect {}`. See [`docs/examples/liquid-glass.kdl`](../examples/liquid-glass.kdl) for ready-to-use snippets for Waybar, Quickshell, AGS, Fuzzel, SwayNC, and terminals.
+
 ### Xray
 
 Xray makes the window background "see through" to your wallpaper, ignoring any other windows below.

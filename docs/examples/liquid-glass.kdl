@@ -1,0 +1,47 @@
+// niri-GoldenGate: Liquid Glass example configuration
+// Include in ~/.config/niri/config.kdl or copy the rules you need.
+
+blur {
+    passes 3
+    offset 3.0
+    noise 0.015
+    saturation 1.35
+
+    // 1:1 attempt at iOS 27 Liquid Glass
+    liquid-glass true
+    glass-tint 0.38
+    glass-refraction 1.0
+    glass-rims true
+    glass-dark-mode true
+    fade-in-blur true
+    fade-in-blur-duration 340
+}
+
+// Translucent terminals (avoid forcing blur behind opaque browsers/Electron apps)
+window-rule {
+    match app-id=r#"^(Alacritty|kitty|com\.mitchellh\.ghostty|org\.wezfurlong\.wezterm|foot)$"#
+    background-effect {
+        blur true
+        xray false
+    }
+}
+
+// Waybar, Fuzzel, Rofi, SwayNC, and generic GTK layer-shell panels
+// (Set transparent or low-alpha backgrounds in your shell CSS so the glass shows through.)
+layer-rule {
+    match namespace=r#"^(waybar|launcher|rofi|swaync-control-center|swaync-notification-window)$"#
+    background-effect {
+        blur true
+        xray false
+    }
+}
+
+// Quickshell-based shells (DankMaterialShell, Noctalia, Caelestia, custom shells)
+// Shells using ext-background-effect-v1 publish their own rounded pill regions,
+// so only `xray false` is needed for live desktop refraction.
+layer-rule {
+    match namespace=r#"^(dms:.*|noctalia.*|quickshell.*)$"#
+    background-effect {
+        xray false
+    }
+}

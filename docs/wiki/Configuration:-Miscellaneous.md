@@ -345,6 +345,16 @@ blur {
     offset 3
     noise 0.02
     saturation 1.5
+    liquid-glass true
+    glass-tint 0.38
+    glass-refraction 1.0
+    glass-rims true
+    glass-dark-mode true
+    progressive-blur false
+    progressive-blur-direction "top"
+    progressive-blur-strength 0.85
+    fade-in-blur true
+    fade-in-blur-duration 340
 }
 ```
 
@@ -407,3 +417,15 @@ blur {
     saturation 1.5
 }
 ```
+
+#### Liquid Glass options (`niri-GoldenGate`)
+
+`niri-GoldenGate` includes a built-in 1:1 attempt at iOS 27 Liquid Glass. All options below can be set globally in `blur {}` and overridden per window or layer in `background-effect {}`:
+
+- `liquid-glass <bool>` (default `true`): Enables Liquid Glass rendering on blurred surfaces. Set to `false` to use stock niri blur.
+- `glass-tint <0.0..1.0>` (default `0.38`): Transitions the glass from clear (`0.0`) to frosted (`1.0`).
+- `glass-refraction <0.0..5.0>` (default `1.0`): Controls edge refraction intensity (`0.0` disables refraction).
+- `glass-rims <bool>` (default `true`): Enables glass edge highlights.
+- `glass-dark-mode <bool>` (default `true`): Switches between dark-mode and light-mode glass tinting.
+- `fade-in-blur <bool>` (default `true`) and `fade-in-blur-duration <ms>` (default `340`, clamped `40..2000`): Smoothly fades blur and refraction in when a surface appears.
+- `progressive-blur <bool>` (default `false`), `progressive-blur-direction "top"|"bottom"|"left"|"right"|"edges"` (default `"top"`), and `progressive-blur-strength <0.0..1.0>` (default `0.85`): Enables variable-intensity blur across the surface.

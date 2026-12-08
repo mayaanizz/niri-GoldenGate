@@ -1,10 +1,86 @@
-<h1 align="center"><img alt="niri" src="https://github.com/user-attachments/assets/07d05cd0-d5dc-4a28-9a35-51bae8f119a0"></h1>
-<p align="center">A scrollable-tiling Wayland compositor.</p>
+<h1 align="center">niri-GoldenGate</h1>
+<p align="center">A fork of <a href="https://github.com/niri-wm/niri">niri</a> featuring a built-in 1:1 attempt at iOS 27 Liquid Glass.</p>
 <p align="center">
-    <a href="https://matrix.to/#/#niri:matrix.org"><img alt="Matrix" src="https://img.shields.io/badge/matrix-%23niri-blue?logo=matrix"></a>
-    <a href="https://github.com/niri-wm/niri/blob/main/LICENSE"><img alt="GitHub License" src="https://img.shields.io/github/license/niri-wm/niri"></a>
-    <a href="https://github.com/niri-wm/niri/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/niri-wm/niri?logo=github"></a>
+    <a href="https://github.com/niri-wm/niri/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/niri-wm/niri"></a>
 </p>
+
+## What is niri-GoldenGate?
+
+**niri-GoldenGate** is a drop-in fork of the [niri](https://github.com/niri-wm/niri) scrollable-tiling Wayland compositor that adds a compositor-level **1:1 attempt at iOS 27 Liquid Glass** for any Wayland desktop shell, panel, launcher, or translucent window.
+
+Because the effect lives inside the compositor rather than a specific toolkit, it works with **any** niri-compatible shell or app—including **Waybar**, **Quickshell** (DankMaterialShell, Noctalia, Caelestia, custom shells), **AGS / Astal**, **Fuzzel / Rofi**, **SwayNC**, and translucent terminals (**Alacritty**, **Kitty**, **Ghostty**, **Foot**).
+
+### Highlights over upstream niri
+- **Built-in iOS 27 Liquid Glass shader** rendered live behind windows and layer-shell surfaces (`ext-background-effect-v1` and `window-rule` / `layer-rule` `background-effect {}`), with live-reloadable KDL configuration and instant fallback to stock niri blur (`liquid-glass false`).
+- **Universal rounded-pill recovery** from Wayland `ext-background-effect-v1` blur regions across Qt, GTK/Cairo, and Pixman clients, with cached per-surface pill extraction.
+- **Reliable blur region commits** using Smithay's double-buffered transaction state so dmabuf-blocked frames never leave lingering glass/blur artifacts behind closed popups or launchers.
+- **Optional fade-in blur and progressive blur** configurable globally in `blur {}` or per-rule in `background-effect {}`.
+
+## Building & Installing
+
+`niri-GoldenGate` installs as a drop-in `niri` binary (all existing configs, `niri-session`, `niri.service`, and `niri msg` commands continue to work unchanged).
+
+### From source (Cargo)
+```bash
+cargo build --release
+sudo install -m 755 target/release/niri /usr/local/bin/niri
+```
+
+*(Requires the same build dependencies as upstream niri: Rust 1.85+, `clang`, `pkg-config`, `wayland`, `libxkbcommon`, `libinput`, `libdisplay-info`, `mesa`/`libgbm`, `seatd`, `pango`, `cairo`, `dbus`, `pipewire`, `systemd`.)*
+
+### Nix Flake
+```bash
+nix build
+```
+
+## Quick Configuration
+
+Liquid Glass is enabled by default for any surface using blur. Customize it in `~/.config/niri/config.kdl` (see [`docs/examples/liquid-glass.kdl`](docs/examples/liquid-glass.kdl) for full shell recipes):
+
+```kdl
+blur {
+    passes 3
+    offset 3.0
+    noise 0.015
+    saturation 1.35
+
+    liquid-glass true
+    glass-tint 0.38          // 0.0 (clear) .. 1.0 (frosted)
+    glass-refraction 1.0     // edge refraction strength (0.0 disables)
+    glass-rims true          // glass edge highlights
+    glass-dark-mode true     // false for light mode
+    fade-in-blur true
+    fade-in-blur-duration 340
+}
+
+// Example: live glass behind translucent terminals
+window-rule {
+    match app-id=r#"^(Alacritty|kitty|com\.mitchellh\.ghostty|org\.wezfurlong\.wezterm|foot)$"#
+    background-effect {
+        blur true
+        xray false
+    }
+}
+
+// Example: live glass behind Waybar, Fuzzel, SwayNC, or Quickshell bars
+layer-rule {
+    match namespace=r#"^(waybar|launcher|swaync-control-center|swaync-notification-window)$"#
+    background-effect {
+        blur true
+        xray false
+    }
+}
+```
+
+> **Tip for desktop shells:** Make your bar/popup backgrounds transparent (or very low alpha) so the compositor glass shows through cleanly. For shells that already publish `ext-background-effect-v1` blur regions (e.g. Quickshell / DMS / Noctalia), only `xray false` is needed on their `layer-rule`.
+
+To fall back to stock niri blur globally or on a specific rule, set `liquid-glass false`.
+
+---
+
+## Upstream niri
+
+Everything below applies directly from upstream [niri-wm/niri](https://github.com/niri-wm/niri):
 
 <p align="center">
     <a href="https://niri-wm.github.io/niri/Getting-Started.html">Getting Started</a> | <a href="https://niri-wm.github.io/niri/Configuration%3A-Introduction.html">Configuration</a> | <a href="https://github.com/niri-wm/niri/discussions/325">Setup&nbsp;Showcase</a>
