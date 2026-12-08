@@ -6,6 +6,35 @@ Because the effect runs directly inside the Wayland compositor rather than a too
 
 ---
 
+## Preview
+
+<!-- Drop screenshots into docs/assets/ using the filenames below to populate the showcase. -->
+
+![Desktop Overview — niri-GoldenGate Liquid Glass](docs/assets/showcase-desktop.png)
+
+| Shell Bar & Popups | App Launcher / Overlay |
+| :---: | :---: |
+| ![Bar & Popups](docs/assets/showcase-bar-popups.png) | ![Launcher & Overlay](docs/assets/showcase-launcher.png) |
+
+| Translucent Terminal | Light vs. Dark Glass |
+| :---: | :---: |
+| ![Translucent Terminal](docs/assets/showcase-terminal.png) | ![Light vs. Dark Mode](docs/assets/showcase-light-dark.png) |
+
+---
+
+## Warnings
+
+> [!WARNING]
+> - **Tested on upstream `niri v26.04`:** Newer upstream commits may conflict until this fork is rebased. If using the Nix flake, keep the pinned source revision intact unless updating the patchset to match.
+> - **Partial AI assistance:** Parts of this fork (shader prototyping, Rust integration, and test scaffolding) were written with partial AI assistance alongside manual tuning, live visual inspection, and compositor debugging. Expect occasional rough edges—please open an issue if you encounter visual glitches or unexpected behavior.
+
+> [!NOTE]
+> - **Live (`xray false`) vs. backdrop (`xray true`):** Live desktop glass (`xray false`) is more GPU-intensive than wallpaper-only `xray true` and shares upstream niri's experimental non-xray limitations (blur briefly hides during tiled window drags and open/close animations). Avoid enabling `blur true` globally on opaque browser/Electron windows—match translucent terminals and shell layers specifically.
+> - **Transparent shell backgrounds:** For Waybar, Quickshell, AGS, Fuzzel, SwayNC, etc., configure transparent or low-alpha backgrounds so the compositor glass shows through cleanly.
+> - **Upgrading an active session:** When installing over a running `niri` binary, log out or switch to a TTY before restarting `niri`.
+
+---
+
 ## Core Components
 
 - **Shader:**
