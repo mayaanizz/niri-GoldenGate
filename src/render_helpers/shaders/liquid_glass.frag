@@ -164,10 +164,18 @@ void main() {
         * mix(0.22, 1.0, progFactor)
         * refrFade;
 
+    // Physical material depth (0.0 = thin pill/bar -> 1.0 = deep glass card/window):
+    // Derived from surface cross-section (minHalf) and corner curvature (gated by size so
+    // slim full-radius pills stay delicate while deep rounded folders/modals thicken gently).
+    float sizeDepth = smoothstep(18.0, 145.0, minHalf);
+    float maxRadius = min(max(max(corner_radius.x, corner_radius.y), max(corner_radius.z, corner_radius.w)), minHalf);
+    float radiusDepth = smoothstep(12.0, 28.0, maxRadius) * smoothstep(18.0, 48.0, minHalf);
+    float materialDepth = clamp(sizeDepth * 0.84 + radiusDepth * 0.16, 0.0, 1.0);
+
     float baseBevel = mix(13.5, 9.5, targetFrostT);
     float targetBevelW = min(baseBevel, minHalf * 0.56);
     float bevelW = max(targetBevelW * mix(0.35, 1.0, refrFade), 1.0);
-    float dispersedSpan = clamp(minHalf * 0.46, 12.0, 28.0);
+    float dispersedSpan = clamp(minHalf * mix(0.28, 0.36, materialDepth), 10.0, 20.0);
 
     bool inBevel = (edgeDist < bevelW) && (refrScale > 0.001);
     bool inRimZone = (glass_rims > 0.5) && (edgeDist < dispersedSpan);
@@ -234,11 +242,45 @@ void main() {
         localBlurred = mix(kawaseFog, kawaseFrost, frostStageT);
 
         if (progressive_blur > 0.5) {
-            float varFog = smoothstep(0.0, 0.55, opticalPhase);
-            float varFrost = smoothstep(0.45, 1.0, opticalPhase);
-            vec3 varTier = mix(clearRefract, kawaseFog, varFog);
-            varTier = mix(varTier, kawaseFrost, varFrost * mix(0.45, 1.0, baseTint));
-            transmitted = mix(varTier, mix(clearRefract, localBlurred, blurMix), 0.35);
+            // True variable-radius optical blur progression (not a sharp+fog masked crossfade):
+            // grow a 2D Vogel-disk Gaussian kernel continuously from 0px -> ~7.5px on tex_sharp,
+            // then variance-match smoothly into Kawase tex_fog (~11px) and tex_frost (~26px).
+            float progCurve = safePow(opticalPhase, 1.75);
+            float maxProgSigma = mix(10.0, 28.0, baseTint);
+            float sigma = maxProgSigma * progCurve;
+
+            vec3 progCol = clearRefract;
+            if (sigma >= 0.12) {
+                if (sigma < 12.5) {
+                    float gatherSigma = min(sigma, 7.5);
+                    float diskR = gatherSigma * 2.15;
+                    vec2 invCropPx = 1.0 / max(crop_size, vec2(1.0));
+                    vec3 diskAcc = clearRefract;
+                    float wSum = 1.0;
+                    for (int k = 1; k <= 16; ++k) {
+                        float fk = float(k);
+                        float frac = (fk + 0.5) / 17.0;
+                        float rNorm = sqrt(frac);
+                        float ang = fk * 2.39996323;
+                        vec2 offGeo = vec2(cos(ang), sin(ang)) * (rNorm * diskR) * invCropPx;
+                        vec2 offTex = (input_to_tex * vec3(niri_v_coords + offGeo, 1.0)).xy - texCenter;
+                        vec2 tapUv = clamp(refractUv + offTex, vec2(0.001), vec2(0.999));
+                        float w = exp(-2.3 * frac);
+                        diskAcc += compositeBg(texture2D(tex_sharp, tapUv)) * w;
+                        wSum += w;
+                    }
+                    progCol = diskAcc / wSum;
+                    if (sigma > 5.0) {
+                        progCol = mix(progCol, kawaseFog, smoothstep(5.0, 12.5, sigma));
+                    }
+                } else {
+                    progCol = kawaseFog;
+                }
+                if (sigma > 12.5) {
+                    progCol = mix(progCol, kawaseFrost, smoothstep(12.5, 26.0, sigma) * mix(0.45, 1.0, baseTint));
+                }
+            }
+            transmitted = progCol;
         } else {
             transmitted = needSharp ? mix(clearRefract, localBlurred, blurMix) : localBlurred;
         }
@@ -279,11 +321,11 @@ void main() {
     vec3 glassRgb = mix(transmitted, adaptedVeilColor, effectiveVeil);
 
     // -------------------------------------------------------------------------
-    // 4. Glass Edge Highlights
+    // 4. Depth-Coupled Glass Edge Highlights
     // -------------------------------------------------------------------------
     if (inRimZone) {
         float rimFade = smoothstep(0.14, 0.92, fadeFactor) * mix(0.18, 1.0, smoothstep(0.04, 0.62, progFactor));
-        float vertW = safePow(abs(n2.y), 2.45);
+        float vertW = safePow(abs(n2.y), mix(2.45, 2.05, materialDepth));
         float topMask = smoothstep(-0.05, 0.45, -n2.y);
         float bottomMask = smoothstep(-0.05, 0.45, n2.y);
         float horizW = safePow(abs(n2.x), 1.85);
@@ -299,34 +341,62 @@ void main() {
         lateralTarget = mix(lateralTarget, glassRgb * 0.58, glass_dark_mode * 0.58);
         glassRgb = mix(glassRgb, lateralTarget, totalDarkRim);
 
-        float topDownDir = topMask * 1.0 + bottomMask * 0.90;
+        float topDownDir = topMask * 1.0 + bottomMask * 0.85;
         vec3 topKeyCol = vec3(1.0, 1.0, 1.0);
         vec3 botKeyCol = mix(vec3(0.99, 0.995, 1.0), vec3(0.94, 0.97, 1.0), glass_dark_mode);
         vec3 keyCol = mix(botKeyCol, topKeyCol, topMask);
 
+        // Layer 2: Subtle, tight inward top/down atmospheric glass sheen
         float dispersedT = 1.0 - clamp(edgeDist / dispersedSpan, 0.0, 1.0);
-        float dispersedCurve = dispersedT * dispersedT * dispersedT;
-        float dispersedVertW = safePow(abs(n2.y), 1.65) * topDownDir;
+        float dispersedCurve = safePow(dispersedT, mix(2.95, 2.60, materialDepth));
+        float dispersedVertW = safePow(abs(n2.y), mix(1.75, 1.55, materialDepth)) * topDownDir;
         float dispersedKeyAmount = clamp(
-            dispersedCurve * dispersedVertW * mix(0.24, 0.16, t) * rimFade,
-            0.0, 0.30
+            dispersedCurve * dispersedVertW * mix(0.14, 0.09, t)
+                * (1.0 + 0.22 * materialDepth) * rimFade,
+            0.0, 0.22
         );
 
-        float sharpKeyRim = revSmooth(1.25, 0.22, edgeDist) * smoothstep(-0.05, 0.22, edgeDist);
-        float fineEdgePeak = revSmooth(0.80, 0.12, edgeDist);
-        float tightKeyCatch = revSmooth(2.8, 0.25, edgeDist) * vertW;
+        // Layer 1: Material-depth-coupled top/down bent-glass specular key light.
+        // Anchored close to the outer rim with a compact softly-blurred Gaussian crest
+        // plus a low-amplitude exponential optical-bend shoulder right behind it so
+        // slim pills stay delicate while deeper rounded glass bends light slightly more
+        // luminously and softly without forming a broad band or flat-top white stripe.
+        float depthCurve = safePow(materialDepth, 0.82);
+        float peakDist = mix(0.24, 0.48, materialDepth);
+        float outerSoft = mix(0.20, 0.40, materialDepth);
+        float innerSigma = mix(0.40, 0.80, materialDepth);
+        float outerSigma = mix(0.28, 0.46, materialDepth);
+        float distFromPeak = edgeDist - peakDist;
+        float bendSigma = distFromPeak >= 0.0 ? innerSigma : outerSigma;
+        float bendGauss = exp(-0.5 * (distFromPeak * distFromPeak) / max(bendSigma * bendSigma, 0.04));
+
+        float rimEnvelope = smoothstep(-0.14, outerSoft, edgeDist);
+        float sharpKeyRim = bendGauss * rimEnvelope;
+
+        // Smooth exponential optical-bend shoulder immediately behind the crest
+        float tailDecay = mix(1.75, 4.20, materialDepth);
+        float bendTail = exp(-max(edgeDist - peakDist, 0.0) / tailDecay) * rimEnvelope * vertW;
 
         float topDownProfile = vertW * topDownDir;
-        float keyStrength = mix(0.96, 0.74, t) * rimFade;
-        float keyLine = clamp((sharpKeyRim * 0.78 + fineEdgePeak * 0.52) * topDownProfile * keyStrength, 0.0, 1.0);
-        float keyCatch = clamp(tightKeyCatch * topDownDir * 0.14 * mix(1.0, 0.50, t) * rimFade, 0.0, 1.0);
-        float keyOverlayAmount = clamp(keyLine + keyCatch, 0.0, 1.0);
+        float depthIntensity = mix(1.0, 1.30, depthCurve);
+        float keyStrength = mix(0.76, 0.58, t) * depthIntensity * rimFade;
+
+        // Soft-knee tone map prevents flat-top 1.0 clipping while preserving a sleek luminous crest
+        float rawKeyEnergy = sharpKeyRim * 0.82 * topDownProfile * keyStrength;
+        float keyLine = clamp(1.0 - exp(-rawKeyEnergy * 1.12), 0.0, 0.88);
+
+        float tailWeight = mix(0.14, 0.28, materialDepth);
+        float keyCatch = clamp(bendTail * topDownDir * tailWeight * mix(1.0, 0.68, t) * depthIntensity * rimFade, 0.0, 0.36);
+        float keyOverlayAmount = clamp(1.0 - (1.0 - keyLine) * (1.0 - keyCatch), 0.0, 0.92);
 
         vec3 dispersedLit = mix(glassRgb, blendOverlay(glassRgb, keyCol), dispersedKeyAmount);
         vec3 over1 = blendOverlay(dispersedLit, keyCol);
         vec3 over2 = blendOverlay(over1, keyCol);
         glassRgb = mix(dispersedLit, over1, keyOverlayAmount);
-        glassRgb = mix(glassRgb, over2, clamp(fineEdgePeak * topDownProfile * 0.52 * keyStrength, 0.0, 0.62));
+
+        // 2nd overlay pass concentrates luminosity on the tight blurred crest and immediately adjacent bend
+        float secondPassRaw = (sharpKeyRim * mix(0.46, 0.40, materialDepth) + bendTail * mix(0.04, 0.14, materialDepth)) * topDownProfile * keyStrength;
+        glassRgb = mix(glassRgb, over2, clamp(1.0 - exp(-secondPassRaw * 0.95), 0.0, 0.50));
     }
 
     if (noise > 0.0) {
