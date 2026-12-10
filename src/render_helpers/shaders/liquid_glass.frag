@@ -34,14 +34,32 @@ uniform float blur_fade;
 uniform float noise;
 uniform float saturation;
 
-// Exact 4-corner rounded-box SDF.
+// Exact 4-corner Apple continuous corner curve (CALayerCornerCurve.continuous) SDF.
 // corner_radius = (top_left, top_right, bottom_right, bottom_left) matching niri CornerRadius.
 float sdRoundedBox4(vec2 p, vec2 b, vec4 cr) {
     vec2 rSide = (p.x > 0.0) ? vec2(cr.z, cr.y) : vec2(cr.w, cr.x);
     float r = (p.y > 0.0) ? rSide.x : rSide.y;
-    r = min(r, min(b.x, b.y));
-    vec2 q = abs(p) - b + vec2(r);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - r;
+    float minHalf = min(b.x, b.y);
+    r = clamp(r, 0.0, minHalf);
+    if (r <= 1e-4) {
+        vec2 q = abs(p) - b;
+        return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0)));
+    }
+    float pill = smoothstep(0.78, 0.99, r / max(minHalf, 1e-4));
+    float k = mix(1.23, 1.0, pill);
+    float n = mix(2.58, 2.0, pill);
+    float s = min(k * r, minHalf);
+    vec2 q = abs(p) - (b - vec2(s));
+    if (q.x > 0.0 && q.y > 0.0) {
+        vec2 u = q / s;
+        float f = pow(pow(u.x, n) + pow(u.y, n), 1.0 / n);
+        vec2 un = u / max(f, 1e-6);
+        vec2 g = vec2(pow(un.x, n - 1.0), pow(un.y, n - 1.0));
+        float glen = length(g);
+        float effG = mix(1.0, glen, smoothstep(0.0, 0.55, f));
+        return (f - 1.0) * s / max(effG, 1e-5);
+    }
+    return max(q.x, q.y) - s;
 }
 
 vec2 calcNormal4(vec2 p, vec2 b, vec4 cr) {

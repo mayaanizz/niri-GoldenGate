@@ -39,10 +39,25 @@ vec2 erf(vec2 x) {
   return s - s / (x * x);
 }
 
-// Return the blurred mask along the x dimension
+// Return the blurred mask along the x dimension using Apple's continuous corner curve.
 float roundedBoxShadowX(float x, float y, float sigma, float corner, vec2 halfSize) {
-  float delta = min(halfSize.y - corner - abs(y), 0.0);
-  float curved = halfSize.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+  float minHalf = min(halfSize.x, halfSize.y);
+  float r = clamp(corner, 0.0, minHalf);
+  float curved;
+  if (r <= 1e-4) {
+    curved = halfSize.x;
+  } else {
+    float pill = smoothstep(0.78, 0.99, r / max(minHalf, 1e-4));
+    float k = mix(1.23, 1.0, pill);
+    float n = mix(2.58, 2.0, pill);
+    float s = min(k * r, minHalf);
+    float dy = max(abs(y) - (halfSize.y - s), 0.0);
+    float u = clamp(dy / max(s, 1e-4), 0.0, 1.0);
+    float uPow = u <= 0.0 ? 0.0 : pow(u, n);
+    float rem = max(0.0, 1.0 - uPow);
+    float remPow = rem <= 0.0 ? 0.0 : pow(rem, 1.0 / n);
+    curved = halfSize.x - s + s * remPow;
+  }
   vec2 integral = 0.5 + 0.5 * erf((x + vec2(-curved, curved)) * (sqrt(0.5) / sigma));
   return integral.y - integral.x;
 }
