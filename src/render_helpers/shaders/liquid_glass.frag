@@ -343,9 +343,16 @@ void main() {
     // -------------------------------------------------------------------------
     if (inRimZone) {
         float rimFade = smoothstep(0.14, 0.92, fadeFactor) * mix(0.18, 1.0, smoothstep(0.04, 0.62, progFactor));
-        float vertW = safePow(abs(n2.y), mix(2.45, 2.05, materialDepth));
-        float topMask = smoothstep(-0.05, 0.45, -n2.y);
-        float bottomMask = smoothstep(-0.05, 0.45, n2.y);
+        vec2 normP = p / max(halfPill, vec2(1.0));
+        float radLen = length(normP);
+        vec2 radDir = radLen > 1e-4 ? (normP / radLen) : n2;
+        vec2 rawLightDir = mix(n2, radDir, 0.70);
+        float lightLen = length(rawLightDir);
+        vec2 lightDir = lightLen > 1e-4 ? (rawLightDir / lightLen) : n2;
+
+        float vertW = safePow(abs(lightDir.y), mix(2.45, 2.05, materialDepth));
+        float topMask = smoothstep(-0.05, 0.45, -lightDir.y);
+        float bottomMask = smoothstep(-0.05, 0.45, lightDir.y);
         float horizW = safePow(abs(n2.x), 1.85);
 
         float crispSideDarkLine = revSmooth(1.10, 0.16, edgeDist) * horizW;
@@ -367,7 +374,7 @@ void main() {
         // Layer 2: Subtle, tight inward top/down atmospheric glass sheen
         float dispersedT = 1.0 - clamp(edgeDist / dispersedSpan, 0.0, 1.0);
         float dispersedCurve = safePow(dispersedT, mix(2.95, 2.60, materialDepth));
-        float dispersedVertW = safePow(abs(n2.y), mix(1.75, 1.55, materialDepth)) * topDownDir;
+        float dispersedVertW = safePow(abs(lightDir.y), mix(1.75, 1.55, materialDepth)) * topDownDir;
         float dispersedKeyAmount = clamp(
             dispersedCurve * dispersedVertW * mix(0.14, 0.09, t)
                 * (1.0 + 0.22 * materialDepth) * rimFade,
